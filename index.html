@@ -32,6 +32,22 @@
   <a href="#/me" data-r="me"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-8 8-8s8 3.6 8 8"/></svg><span>Me</span></a>
 </nav>
 <div class="toast" id="toast" role="status" hidden></div>
+<script>
+/* If the app cannot start, say why instead of showing a blank page. */
+(function(){
+  var shown=false;
+  function say(msg){ if(shown) return; shown=true; var v=document.getElementById("view"); if(!v||v.children.length) return;
+    v.innerHTML='<div class="note" style="margin:16px 0"></div>'; v.firstChild.textContent=msg; }
+  window.addEventListener("error",function(e){ if(e&&e.message&&/module|import|export|fetch/i.test(e.message)) say("The app could not start. Check that every file from the Hub folder is uploaded, especially firebase-config.js, then reload."); });
+  setTimeout(function(){
+    var v=document.getElementById("view"); if(v&&!v.children.length){
+      fetch("firebase-config.js",{cache:"no-store"}).then(function(r){
+        say(r.ok?"The app did not finish loading. Close this page and open it again. If it stays blank, clear the website data for this address.":"firebase-config.js is missing from this repository. Upload it next to index.html, wait a minute, then reload.");
+      }).catch(function(){ say("You seem to be offline. Check the connection and reload."); });
+    }
+  },3500);
+})();
+</script>
 <script type="module" src="hub.js"></script>
 </body>
 </html>
