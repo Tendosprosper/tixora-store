@@ -1,0 +1,303 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Replace with the Google email you will sign in with on admin.html
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'tendoprosper28@gmail.com';
+    }
+
+    // A staff member is a signed-in Google account the admin added on the Staff tab,
+    // and only while the admin has Staff access switched ON. They can always view.
+    function isStaff() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && exists(/databases/$(database)/documents/staff/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/settings/event).data.get('staffOpen', false) == true;
+    }
+
+    // Staff who have not been switched off individually and whose "access until" date has not passed.
+    // Only these can create, tick or remove.
+    function isActiveStaff() {
+      return isStaff()
+        && get(/databases/$(database)/documents/staff/$(request.auth.token.email.lower())).data.get('active', true) == true
+        && (get(/databases/$(database)/documents/staff/$(request.auth.token.email.lower())).data.get('untilTs', null) == null
+            || request.time < get(/databases/$(database)/documents/staff/$(request.auth.token.email.lower())).data.untilTs);
+    }
+
+    function validNewTicket(code) {
+      return code.matches('^[A-Z2-9]{5}$')
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 2
+        && request.resource.data.name.size() <= 60
+        && request.resource.data.issuedAt == request.time
+        && request.resource.data.entered == false
+        && request.resource.data.enteredAt == '';
+    }
+
+    // Event details, the public ON/OFF switch and the staff switch.
+    // Everyone can read, only the admin can change.
+    match /settings/event {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Account requests from the landing page. Anyone can send one (one per email), only the admin can read or remove them.
+    // ---------- Events page: listings and ticket requests ----------
+    // A listing is an event advertised on the public events page. Staff submit it as "pending"; only the admin can make it "live".
+    match /listings/{id} {
+      allow read: if resource.data.status == 'live'
+        || isAdmin()
+        || (request.auth != null && request.auth.token.email_verified == true
+            && resource.data.staff == request.auth.token.email.lower());
+      allow create: if isActiveStaff()
+        && request.resource.data.staff == request.auth.token.email.lower()
+        && request.resource.data.status == 'pending'
+        && request.resource.data.keys().hasOnly(['staff', 'staffName', 'title', 'kind', 'date', 'time', 'location', 'desc', 'pOrd', 'pVip', 'pVvip', 'payNumber', 'payName', 'poster', 'status', 'createdAt'])
+        && request.resource.data.title is string && request.resource.data.title.size() >= 2 && request.resource.data.title.size() <= 80
+        && request.resource.data.kind in ['concert', 'game', 'party', 'other']
+        && request.resource.data.get('date', '') is string && request.resource.data.get('date', '').size() <= 10
+        && request.resource.data.get('time', '') is string && request.resource.data.get('time', '').size() <= 8
+        && request.resource.data.get('location', '') is string && request.resource.data.get('location', '').size() <= 120
+        && request.resource.data.get('desc', '') is string && request.resource.data.get('desc', '').size() <= 600
+        && request.resource.data.pOrd is number && request.resource.data.pVip is number && request.resource.data.pVvip is number
+        && request.resource.data.pOrd >= 0 && request.resource.data.pVip >= 0 && request.resource.data.pVvip >= 0
+        && request.resource.data.payNumber is string && request.resource.data.payNumber.matches('^[+]?[0-9][0-9 ()-]{6,18}$')
+        && request.resource.data.get('payName', '') is string && request.resource.data.get('payName', '').size() <= 60
+        && request.resource.data.get('poster', '') is string && request.resource.data.get('poster', '').size() <= 300000
+        && request.resource.data.createdAt == request.time;
+      // The organiser may fix a listing the admin has not accepted yet. After that only the admin can change it.
+      allow update: if isAdmin()
+        || (request.auth != null && request.auth.token.email_verified == true
+            && resource.data.staff == request.auth.token.email.lower()
+            && resource.data.status in ['pending', 'rejected']
+            && request.resource.data.status == 'pending'
+            && request.resource.data.staff == resource.data.staff
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'kind', 'date', 'time', 'location', 'desc', 'pOrd', 'pVip', 'pVvip', 'payNumber', 'payName', 'poster', 'status', 'staffName']));
+      allow delete: if isAdmin()
+        || (request.auth != null && request.auth.token.email_verified == true
+            && resource.data.staff == request.auth.token.email.lower()
+            && resource.data.status in ['pending', 'rejected']);
+    }
+
+    // An order is one ticket request from a signed-in buyer. The organiser sees it, issues the ticket and marks it issued.
+    match /orders/{id} {
+      allow read: if isAdmin()
+        || (request.auth != null && request.auth.token.email_verified == true
+            && (resource.data.buyer == request.auth.token.email.lower()
+                || resource.data.staff == request.auth.token.email.lower()));
+      allow create: if request.auth != null && request.auth.token.email_verified == true
+        && request.resource.data.buyer == request.auth.token.email.lower()
+        && request.resource.data.keys().hasOnly(['listing', 'listingTitle', 'staff', 'buyer', 'name', 'whatsapp', 'type', 'amount', 'ref', 'paid', 'status', 'createdAt'])
+        && get(/databases/$(database)/documents/listings/$(request.resource.data.listing)).data.status == 'live'
+        && request.resource.data.staff == get(/databases/$(database)/documents/listings/$(request.resource.data.listing)).data.staff
+        && request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 60
+        && request.resource.data.whatsapp is string && request.resource.data.whatsapp.matches('^[+]?[0-9][0-9 ()-]{6,18}$')
+        && request.resource.data.type in ['Ordinary', 'VIP', 'VVIP']
+        && request.resource.data.amount is number && request.resource.data.amount >= 0
+        && request.resource.data.ref is string && request.resource.data.ref.size() >= 3 && request.resource.data.ref.size() <= 60
+        && request.resource.data.paid == true
+        && request.resource.data.status == 'new'
+        && request.resource.data.listingTitle is string && request.resource.data.listingTitle.size() <= 80
+        && request.resource.data.createdAt == request.time;
+      allow update: if isActiveStaff()
+        && resource.data.staff == request.auth.token.email.lower()
+        && resource.data.status == 'new'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'code', 'issuedAt'])
+        && request.resource.data.status in ['issued', 'rejected'];
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Tixora Hub: free accounts, follows, plans, groups, discussion ----------
+    // Any signed-in person can have a profile. Only the owner writes it.
+    match /users/{uid} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name', 'photo', 'bio', 'showGoing', 'updatedAt'])
+        && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 60
+        && request.resource.data.get('photo', '') is string && request.resource.data.get('photo', '').size() <= 400
+        && request.resource.data.get('bio', '') is string && request.resource.data.get('bio', '').size() <= 160
+        && request.resource.data.get('showGoing', false) is bool;
+    }
+    // Who and what a person follows. Only the owner reads and writes it. "People" is how friends are worked out: two people who follow each other.
+    match /follows/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['orgs', 'cats', 'people'])
+        && request.resource.data.orgs is list && request.resource.data.orgs.size() <= 200
+        && request.resource.data.cats is list && request.resource.data.cats.size() <= 20
+        && request.resource.data.people is list && request.resource.data.people.size() <= 200;
+    }
+    // "I'm going". A person sees their own. Friends (both follow each other) see it only if the owner chose to show it.
+    match /going/{id} {
+      allow read: if request.auth != null && (resource.data.uid == request.auth.uid
+        || (resource.data.visible == true
+            && request.auth.uid in get(/databases/$(database)/documents/follows/$(resource.data.uid)).data.get('people', [])
+            && resource.data.uid in get(/databases/$(database)/documents/follows/$(request.auth.uid)).data.get('people', [])));
+      allow create, update: if request.auth != null && request.resource.data.uid == request.auth.uid
+        && id == request.resource.data.listing + '_' + request.auth.uid
+        && request.resource.data.keys().hasOnly(['listing', 'uid', 'name', 'photo', 'visible', 'createdAt'])
+        && request.resource.data.listing is string && request.resource.data.name is string && request.resource.data.name.size() <= 60
+        && request.resource.data.get('photo', '') is string && request.resource.data.get('photo', '').size() <= 400
+        && request.resource.data.visible is bool;
+      allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
+    }
+    // Groups: anyone signed in can see a group (to follow an invite link), only members can read the chat.
+    match /groups/{id} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null && request.resource.data.owner == request.auth.uid
+        && request.resource.data.keys().hasOnly(['name', 'listing', 'listingTitle', 'owner', 'members', 'createdAt'])
+        && request.resource.data.members == [request.auth.uid]
+        && request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 50
+        && request.resource.data.listing is string && request.resource.data.listingTitle is string && request.resource.data.listingTitle.size() <= 80
+        && request.resource.data.createdAt == request.time;
+      // A person may add or remove only themselves.
+      allow update: if request.auth != null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members'])
+        && ((!(request.auth.uid in resource.data.members)
+              && resource.data.members.size() < 50
+              && request.resource.data.members == resource.data.members.concat([request.auth.uid]))
+            || (request.auth.uid in resource.data.members
+              && request.resource.data.members == resource.data.members.removeAll([request.auth.uid])));
+      allow delete: if request.auth != null && resource.data.owner == request.auth.uid;
+    }
+    match /gmsgs/{id} {
+      allow read: if request.auth != null && request.auth.uid in get(/databases/$(database)/documents/groups/$(resource.data.group)).data.members;
+      allow create: if request.auth != null && request.resource.data.uid == request.auth.uid
+        && request.auth.uid in get(/databases/$(database)/documents/groups/$(request.resource.data.group)).data.members
+        && request.resource.data.keys().hasOnly(['group', 'uid', 'name', 'text', 'createdAt'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 60
+        && request.resource.data.text is string && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 500
+        && request.resource.data.createdAt == request.time;
+      allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
+    }
+    // Public discussion on an event. Anyone can read. A signed-in person posts as themselves and can delete their own post.
+    match /discuss/{id} {
+      allow read: if true;
+      allow create: if request.auth != null && request.auth.token.email_verified == true && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['listing', 'uid', 'name', 'photo', 'text', 'createdAt'])
+        && exists(/databases/$(database)/documents/listings/$(request.resource.data.listing))
+        && request.resource.data.name is string && request.resource.data.name.size() <= 60
+        && request.resource.data.get('photo', '') is string && request.resource.data.get('photo', '').size() <= 400
+        && request.resource.data.text is string && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 500
+        && request.resource.data.createdAt == request.time;
+      allow delete: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
+    }
+    // Online payments are written only by the Hub server. A buyer or the organiser can read their own.
+    match /payments/{id} {
+      allow read: if isAdmin()
+        || (request.auth != null && request.auth.token.email_verified == true
+            && (resource.data.buyer == request.auth.token.email.lower() || resource.data.staff == request.auth.token.email.lower()));
+      allow write: if false;
+    }
+
+    match /requests/{id} {
+      allow read, update, delete: if isAdmin();
+      // A person who signs in with Google but is not staff leaves a request with their own verified email.
+      allow create: if request.auth != null && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() == id
+        && request.resource.data.keys().hasOnly(['name', 'phone', 'email', 'note', 'createdAt'])
+        && request.resource.data.keys().hasAll(['name', 'email', 'createdAt'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 60
+        && (!('phone' in request.resource.data) || (request.resource.data.phone is string && request.resource.data.phone.matches('^([+]?[0-9][0-9 ()-]{6,18})?$')))
+        && request.resource.data.email == id
+        && (!('note' in request.resource.data) || (request.resource.data.note is string && request.resource.data.note.size() <= 200))
+        && request.resource.data.createdAt == request.time;
+      allow create: if request.resource.data.keys().hasOnly(['name', 'phone', 'email', 'note', 'createdAt'])
+        && request.resource.data.keys().hasAll(['name', 'phone', 'email', 'createdAt'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 60
+        && request.resource.data.phone is string
+        && request.resource.data.phone.matches('^[+]?[0-9][0-9 ()-]{6,18}$')
+        && request.resource.data.email is string
+        && request.resource.data.email.size() <= 120
+        && request.resource.data.email.matches('^[^@ ]+@[^@ ]+[.][^@ ]+$')
+        && request.resource.data.email == id
+        && id == id.lower()
+        && (!('note' in request.resource.data) || (request.resource.data.note is string && request.resource.data.note.size() <= 200))
+        && request.resource.data.createdAt == request.time;
+    }
+
+    // Saved links shown on the admin Links tab. Admin only.
+    match /links/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    // Past events (archived details). Admin only.
+    match /events/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    // Admin manages everything. A staff member can read only their own profile,
+    // and can only add 1 to their own ticket counter, and only while active.
+    match /staff/{email} {
+      allow read: if isAdmin()
+        || (request.auth != null && request.auth.token.email_verified == true
+            && request.auth.token.email.lower() == email);
+      allow write: if isAdmin();
+      allow update: if isActiveStaff()
+        && request.auth.token.email.lower() == email
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['made'])
+        && request.resource.data.made == resource.data.get('made', 0) + 1;
+      // Remember that this staff member has signed in before, so the app can say "Welcome back".
+      allow update: if isStaff()
+        && request.auth.token.email.lower() == email
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seen'])
+        && request.resource.data.seen is string && request.resource.data.seen.size() <= 30;
+      // A staff member may edit only their own event wording and picture. Design, colours, limits and switches stay with the admin.
+      allow update: if isActiveStaff()
+        && request.auth.token.email.lower() == email
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'date', 'phone', 'bg'])
+        && request.resource.data.get('title', '') is string && request.resource.data.get('title', '').size() <= 80
+        && request.resource.data.get('date', '') is string && request.resource.data.get('date', '').size() <= 10
+        && request.resource.data.get('phone', '') is string
+        && request.resource.data.get('phone', '').matches('^([+]?[0-9][0-9 ()-]{6,18})?$')
+        && request.resource.data.get('bg', '') is string && request.resource.data.get('bg', '').size() <= 400000;
+    }
+
+    // Tickets.
+    // Visitors cannot create tickets. Staff can read, create, tick entry and remove (never edit names or dates).
+    // A removed ticket stays as a hidden record, so its number can never be created again.
+    match /tickets/{code} {
+      // Staff see only the tickets they made, unless the admin ticked "can see all tickets" for them.
+      allow read: if isAdmin() || (isStaff() && (
+        get(/databases/$(database)/documents/staff/$(request.auth.token.email.lower())).data.get('seeAll', false) == true
+        || resource.data.by == request.auth.token.email.lower()));
+      allow delete: if isAdmin();
+      // A staff ticket has name, issuedAt, entered, enteredAt and "by" (the staff member's own email).
+      // Only the admin or active staff can create tickets. There is no public creation.
+      allow create: if isAdmin() || (validNewTicket(code) && (
+        (isActiveStaff()
+          && request.resource.data.keys().hasOnly(['name', 'issuedAt', 'entered', 'enteredAt', 'by', 'ev', 'cat'])
+          && 'by' in request.resource.data
+          && 'ev' in request.resource.data
+          && request.resource.data.ev == get(/databases/$(database)/documents/settings/event).data.get('evId', 'main')
+          && (!('cat' in request.resource.data) || (request.resource.data.cat is string && request.resource.data.cat.size() <= 20))
+          && request.resource.data.by == request.auth.token.email.lower()
+          // Ticket limit: the same save must raise the staff counter by 1, and never past the limit.
+          && getAfter(/databases/$(database)/documents/staff/$(request.auth.token.email.lower())).data.get('made', 0)
+             == get(/databases/$(database)/documents/staff/$(request.auth.token.email.lower())).data.get('made', 0) + 1
+          && (get(/databases/$(database)/documents/staff/$(request.auth.token.email.lower())).data.get('max', 0) == 0
+              || getAfter(/databases/$(database)/documents/staff/$(request.auth.token.email.lower())).data.get('made', 0)
+                 <= get(/databases/$(database)/documents/staff/$(request.auth.token.email.lower())).data.get('max', 0)))
+      ));
+      allow update: if isAdmin() || (
+        isActiveStaff()
+        && !('removed' in resource.data)
+        && (
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['entered', 'enteredAt', 'enteredBy'])
+            && request.resource.data.entered is bool
+            && request.resource.data.enteredAt is string
+            && (request.resource.data.get('enteredBy', '') == ''
+                || request.resource.data.get('enteredBy', '') == request.auth.token.email.lower()))
+          || (request.resource.data.keys().hasOnly(['removed', 'removedAt'])
+            && request.resource.data.removed == true
+            && request.resource.data.removedAt is string)
+        )
+      );
+    }
+  }
+}
