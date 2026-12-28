@@ -185,18 +185,21 @@ function ticketSheet(l) {
     how, err, pay, h("button", { class: "pillbtn", type: "button", text: "Cancel", onclick: () => close() }));
   pay.addEventListener("click", async () => {
     err.textContent = ""; if (name.value.trim().length < 2) { err.textContent = "Enter the name for the ticket."; return; } if (!/^[+]?[0-9][0-9 ()-]{6,18}$/.test(wa.value.trim())) { err.textContent = "Enter a valid WhatsApp number."; return; }
-    pay.disabled = true; pay.textContent = "One moment...";
+    pay.disabled = true; pay.textContent = "One moment..."; const slow = setTimeout(() => { err.textContent = "The server is waking up. This can take up to a minute. Please keep this page open."; }, 6000);
     try {
       const r = await api("/api/pay/init", { listing: l.id, type, name: name.value.trim(), whatsapp: wa.value.trim() });
       if (r.link) { location.href = r.link; return; }
       close(); location.hash = "#/pay?tx_ref=" + encodeURIComponent(r.txRef);
-    } catch (e) { err.textContent = e.message; pay.disabled = false; drawChoice(); }
+    } catch (e) { err.textContent = e.message; pay.disabled = false; drawChoice(); } finally { clearTimeout(slow); }
   });
 }
 async function api(path, body) {
   if (!HUB.apiUrl) throw new Error("Online payment is not switched on yet.");
   const t = await S.user.getIdToken(); let r;
-  try { r = await fetch(HUB.apiUrl + path, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + t }, body: JSON.stringify(body) }); } catch (e) { throw new Error("Could not reach the payment server. Try again in a moment."); }
+  const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 50000);
+  try { r = await fetch(HUB.apiUrl + path, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + t }, body: JSON.stringify(body), signal: ctl.signal }); }
+  catch (e) { throw new Error(e && e.name === "AbortError" ? "The payment server is taking too long. It may be waking up. Wait a few seconds and tap Pay again." : "Could not reach the payment server. Try again in a moment."); }
+  finally { clearTimeout(to); }
   const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || "Something went wrong. Try again."); return j;
 }
 function groupSheet(l) {
