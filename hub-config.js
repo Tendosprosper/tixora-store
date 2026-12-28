@@ -1,7 +1,10 @@
-// Settings for Tixora Hub. Edit these two lines after you deploy the server (see README.md).
+// Settings for Tixora Hub.
 export const HUB = {
-  // The address of your Render server.
-  apiUrl: "https://tixora-hub-server-1.onrender.com",
-  // Your Tixora site, used for links back to the Tixora Events page.
+  // Not needed any more: tickets are now booked straight to the organiser. Leave empty.
+  apiUrl: "",
+  // Where people deposit the ticket money, and the WhatsApp number for questions.
+  depositNumber: "0702640109",
+  whatsapp: "256702640109",
+  // Your Tixora site, used for links to the staff and Events pages.
   tixoraUrl: "https://tendosprosper.github.io/ticketmachine/"
 };
