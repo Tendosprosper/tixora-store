@@ -1,0 +1,4 @@
+TIXORA HUB (goes in the tixora-store repository)
+1. Upload EVERY file in this folder to the top level of tixora-store (not the zip, not a folder). Replace files that exist.
+2. Wait 2 minutes, close Safari fully, open the Hub again.
+Your Firebase settings are already built into common.js, so there is no separate firebase-config.js to forget.
