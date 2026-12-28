@@ -1,6 +1,12 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
-import { firebaseConfig } from "./firebase-config.js";
+// Firebase settings are built in here so the Hub does not need a separate firebase-config.js file.
+export const firebaseConfig = {
+  apiKey: "AIzaSyARHdPWC2eBvFrOMSsCGZdXRgpOmPKnhE4",
+  authDomain: "tenods-tickets.firebaseapp.com",
+  projectId: "tenods-tickets",
+  appId: "1:668181230626:web:c745edf668886ad125c67b"
+};
 
 export {
   doc, collection, onSnapshot, setDoc, updateDoc, deleteDoc, serverTimestamp, writeBatch, query, where, getDoc, getDocs
