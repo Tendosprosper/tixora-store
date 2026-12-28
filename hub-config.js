@@ -1,6 +1,3 @@
-
-Hub config
- · JS
 // Settings for Tixora Hub. Edit these two lines after you deploy the server (see README.md).
 export const HUB = {
   // The address of your Render server.
@@ -8,4 +5,3 @@ export const HUB = {
   // Your Tixora site, used for links back to the Tixora Events page.
   tixoraUrl: "https://tendosprosper.github.io/ticketmachine/"
 };
- 
