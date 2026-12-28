@@ -1,10 +1,11 @@
-import { $, h, fmtDay, initials, toast, money, waDigits, TIXORA_MARK, welcome, configured, app, db, collection, doc, onSnapshot, query, where, setDoc, getDoc, deleteDoc, updateDoc, serverTimestamp } from "./common.js";
+import { $, h, fmtDay, initials, toast, money, waDigits, TIXORA_MARK, welcome, configured, app, db, collection, doc, onSnapshot, query, where, setDoc, getDoc, deleteDoc, updateDoc, serverTimestamp, getDocs } from "./common.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { HUB } from "./hub-config.js";
+import { initSocial, Feed, Profile, Inbox, Chat, congrats, watchUnread, cacheMe, usernameSheet, U } from "./social.js";
 
 const KINDS = [["all", "All"], ["concert", "Concerts"], ["game", "Games"], ["party", "Parties"], ["other", "Other"]];
 const KIND_NAME = { concert: "Concert", game: "Game", party: "Party", other: "Event" };
-const S = { user: null, authReady: false, profile: null, follows: { orgs: [], cats: [], people: [] }, listings: [], loaded: false, going: new Map(), groups: [], payments: [], tab: "foryou", kind: "all", q: "", rank: null };
+const S = { user: null, authReady: false, profile: null, follows: { orgs: [], cats: [], people: [] }, listings: [], loaded: false, going: new Map(), groups: [], fol: new Set(), isStaff: false, unread: false, tab: "foryou", kind: "all", q: "", rank: null };
 const subs = { user: [], view: [] };
 const users = new Map();   // uid -> {name, photo}
 let cur = null;            // the open view: { update(), done() }
@@ -36,19 +37,23 @@ const needSignIn = (why) => h("div", { class: "panel" }, h("h2", { text: "Sign i
 function stopUser() { subs.user.forEach((f) => f()); subs.user = []; }
 function startUser(u) {
   stopUser();
-  S.profile = null; S.follows = { orgs: [], cats: [], people: [] }; S.going = new Map(); S.groups = []; S.payments = [];
+  S.profile = null; S.follows = { orgs: [], cats: [], people: [] }; S.going = new Map(); S.groups = []; S.fol = new Set(); S.isStaff = false; S.unread = false;
   if (!u) { S.rank = null; changed(); return; }
-  subs.user.push(onSnapshot(doc(db, "users", u.uid), (s) => { S.profile = s.exists() ? s.data() : null; if (S.profile) users.set(u.uid, { name: S.profile.name, photo: S.profile.photo }); changed(); }, () => {}));
+  subs.user.push(onSnapshot(doc(db, "users", u.uid), (s) => { S.profile = s.exists() ? s.data() : null; if (S.profile) { users.set(u.uid, { name: S.profile.name, photo: S.profile.photo }); cacheMe(S.profile); if (S.profile.verified && S.profile.verifiedSeen === false && !S.cheered) { S.cheered = true; congrats((S.profile.name || "").split(" ")[0]); updateDoc(doc(db, "users", u.uid), { verifiedSeen: true }).catch(() => {}); } } changed(); }, () => {}));
   subs.user.push(onSnapshot(doc(db, "follows", u.uid), (s) => { const d = s.exists() ? s.data() : {}; S.follows = { orgs: d.orgs || [], cats: d.cats || [], people: d.people || [] }; S.rank = null; changed(); }, () => {}));
   subs.user.push(onSnapshot(query(collection(db, "going"), where("uid", "==", u.uid)), (s) => { S.going = new Map(s.docs.map((d) => [d.data().listing, d.data()])); changed(); }, () => {}));
   subs.user.push(onSnapshot(query(collection(db, "groups"), where("members", "array-contains", u.uid)), (s) => { S.groups = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => ms(b.createdAt) - ms(a.createdAt)); changed(); }, () => {}));
-  if (u.email) subs.user.push(onSnapshot(query(collection(db, "payments"), where("buyer", "==", u.email.toLowerCase())), (s) => { S.payments = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => ms(b.createdAt) - ms(a.createdAt)); changed(); }, () => {}));
+  subs.user.push(onSnapshot(query(collection(db, "fol"), where("a", "==", u.uid)), (s2) => { S.fol = new Set(s2.docs.map((d) => d.data().b)); changed(); }, () => {}));
+  if (u.email) getDoc(doc(db, "staff", u.email.toLowerCase())).then((s2) => { S.isStaff = s2.exists(); changed(); }).catch(() => {});
+  subs.user.push(watchUnread((v) => { S.unread = v; const p = document.querySelector("#pipInbox"); if (p) p.hidden = !v; }));
 }
 async function ensureProfile(u) {
   let first = false;
   try { const s = await getDoc(doc(db, "users", u.uid)); if (!s.exists()) { first = true; await setDoc(doc(db, "users", u.uid), { name: (u.displayName || u.email.split("@")[0]).slice(0, 60), photo: (u.photoURL || "").slice(0, 400), bio: "", showGoing: false, updatedAt: serverTimestamp() }); } } catch (e) {}
+  try { await setDoc(doc(db, "usersPrivate", u.uid), { email: (u.email || "").toLowerCase(), at: serverTimestamp() }); } catch (e) {}
   let back = !first; try { if (localStorage.getItem("hub_seen_" + u.uid)) back = true; localStorage.setItem("hub_seen_" + u.uid, "1"); } catch (e) {}
   welcome({ name: (u.displayName || "").split(" ")[0] || "friend", back, key: "hub-" + u.uid });
+  setTimeout(() => { if (S.user && S.profile && !S.profile.username && !S.askedName) { S.askedName = true; usernameSheet(); } }, 5200);
 }
 
 /* ---------- follows, going ---------- */
@@ -152,7 +157,7 @@ function EventView(id) {
         h("ul", { class: "facts" }, l.date ? h("li", null, h("b", { text: "When" }), fmtDay(l.date) + (l.time ? " · " + l.time : "")) : null, l.location ? h("li", null, h("b", { text: "Where" }), l.location) : null, l.staffName ? h("li", null, h("b", { text: "By" }), l.staffName) : null),
         l.desc ? h("p", { style: "margin:0;white-space:pre-wrap;overflow-wrap:anywhere", text: l.desc }) : null,
         tp.length ? h("div", { class: "tiers" }, tp.map(([n, v]) => h("div", { class: "tier" }, h("b", { text: money(v) }), h("span", { text: n })))) : null,
-        h("div", { class: "row" }, h("button", { class: "gold", type: "button", disabled: over || !tp.length, text: over ? "Event ended" : "Get your ticket now", onclick: () => ticketSheet(l) })),
+        h("div", { class: "row" }, h("button", { class: "gold", type: "button", disabled: over || !tp.length, text: over ? "Event ended" : "Book ticket", onclick: () => ticketSheet(l) })),
         acts, orgRow)));
     acts.replaceChildren(h("button", { class: "pillbtn" + (going ? " on" : ""), type: "button", text: going ? "✓ I'm going" : "I'm going", onclick: () => toggleGoing(l) }),
       h("button", { class: "pillbtn", type: "button", text: "Invite friends", onclick: () => share("Join me at " + l.title + (l.date ? " on " + fmtDay(l.date) : "") + (l.location ? " at " + l.location : "") + ".", hubLink("#/e/" + id)) }),
@@ -171,36 +176,35 @@ function sheet(...kids) {
   document.addEventListener("keydown", esc); document.body.append(ov); return close;
 }
 function ticketSheet(l) {
-  if (!S.user) { const c = sheet(h("h2", { text: "Get your ticket" }), needSignIn("Sign in so the organiser knows who the ticket is for."), h("button", { class: "pillbtn", type: "button", text: "Close", onclick: () => c() })); return; }
+  if (!S.user) { const c = sheet(h("h2", { text: "Book your ticket" }), needSignIn("Sign in so the organiser knows who the ticket is for."), h("button", { class: "pillbtn", type: "button", text: "Close", onclick: () => c() })); return; }
   const tp = prices(l); let type = tp[0][0];
   const name = h("input", { id: "tName", type: "text", maxlength: "60", value: myName(), autocomplete: "name" }), wa = h("input", { id: "tWa", type: "tel", inputmode: "tel", placeholder: "+256 7XX XXX XXX", autocomplete: "tel" }), err = h("div", { class: "err", role: "alert" });
-  const amt = h("b"), choice = h("div", { class: "choice" }), pay = h("button", { class: "gold", type: "button" });
-  const drawChoice = () => { choice.replaceChildren(...tp.map(([n, v]) => h("button", { type: "button", "aria-pressed": String(n === type), onclick: () => { type = n; drawChoice(); } }, h("b", { text: money(v) }), n))); const v = tp.find((p) => p[0] === type)[1]; amt.textContent = money(v); pay.textContent = "Pay " + money(v); };
+  const choice = h("div", { class: "choice" }), go = h("button", { class: "gold", type: "button" });
+  const drawChoice = () => { choice.replaceChildren(...tp.map(([n, v]) => h("button", { type: "button", "aria-pressed": String(n === type), onclick: () => { type = n; drawChoice(); } }, h("b", { text: money(v) }), n))); go.textContent = "Book ticket"; };
   drawChoice();
-  const how = HUB.apiUrl ? h("p", { class: "hint", style: "margin:0", text: "You pay by mobile money or card on a secure payment page. Your ticket number appears here as soon as the payment is confirmed." })
-    : h("div", { class: "note", style: "background:#3A2A0A;color:var(--gold)" }, "Online payment is not switched on yet. Use the ", h("a", { href: HUB.tixoraUrl + "events.html", target: "_blank", rel: "noopener", text: "Tixora Events page" }), " to pay the organiser by mobile money.");
-  pay.disabled = !HUB.apiUrl;
   const close = sheet(h("h2", { text: l.title }), h("p", { class: "muted", style: "margin:0", text: "Choose a ticket" }), choice,
     h("div", { class: "field" }, h("label", { for: "tName", text: "Name on the ticket" }), name), h("div", { class: "field" }, h("label", { for: "tWa", text: "Your WhatsApp number" }), wa),
-    how, err, pay, h("button", { class: "pillbtn", type: "button", text: "Cancel", onclick: () => close() }));
-  pay.addEventListener("click", async () => {
-    err.textContent = ""; if (name.value.trim().length < 2) { err.textContent = "Enter the name for the ticket."; return; } if (!/^[+]?[0-9][0-9 ()-]{6,18}$/.test(wa.value.trim())) { err.textContent = "Enter a valid WhatsApp number."; return; }
-    pay.disabled = true; pay.textContent = "One moment..."; const slow = setTimeout(() => { err.textContent = "The server is waking up. This can take up to a minute. Please keep this page open."; }, 6000);
+    h("p", { class: "hint", style: "margin:0", text: "You are only booking now. Next you will see where to send the money, and your ticket comes to your WhatsApp after you pay." }), err, go, h("button", { class: "pillbtn", type: "button", text: "Cancel", onclick: () => close() }));
+  go.addEventListener("click", async () => {
+    err.textContent = ""; const nm = name.value.trim(), num = wa.value.trim();
+    if (nm.length < 2) { err.textContent = "Enter the name for the ticket."; return; } if (!/^[+]?[0-9][0-9 ()-]{6,18}$/.test(num)) { err.textContent = "Enter a valid WhatsApp number."; return; }
+    go.disabled = true; go.textContent = "Booking...";
+    const amount = (tp.find((p) => p[0] === type) || [0, 0])[1], id = "o" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     try {
-      const r = await api("/api/pay/init", { listing: l.id, type, name: name.value.trim(), whatsapp: wa.value.trim() });
-      if (r.link) { location.href = r.link; return; }
-      close(); location.hash = "#/pay?tx_ref=" + encodeURIComponent(r.txRef);
-    } catch (e) { err.textContent = e.message; pay.disabled = false; drawChoice(); } finally { clearTimeout(slow); }
+      await Promise.race([setDoc(doc(db, "orders", id), { listing: l.id, listingTitle: l.title.slice(0, 80), staff: l.staff, buyer: S.user.email.toLowerCase(), name: nm, whatsapp: num, type, amount, ref: "BOOKED", paid: false, status: "new", hubUid: uid(), hubUser: String((S.profile && S.profile.username) || ""), createdAt: serverTimestamp() }), new Promise((_, no) => setTimeout(() => no(new Error("slow")), 15000))]);
+      close(); bookedSheet(l, type, amount, nm, num);
+    } catch (e) { err.textContent = e && e.code === "permission-denied" ? "The booking was refused. The event may no longer be on sale." : "Could not send your booking. Check your connection and try again."; go.disabled = false; drawChoice(); }
   });
 }
-async function api(path, body) {
-  if (!HUB.apiUrl) throw new Error("Online payment is not switched on yet.");
-  const t = await S.user.getIdToken(); let r;
-  const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 50000);
-  try { r = await fetch(HUB.apiUrl + path, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + t }, body: JSON.stringify(body), signal: ctl.signal }); }
-  catch (e) { throw new Error(e && e.name === "AbortError" ? "The payment server is taking too long. It may be waking up. Wait a few seconds and tap Pay again." : "Could not reach the payment server. Try again in a moment."); }
-  finally { clearTimeout(to); }
-  const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || "Something went wrong. Try again."); return j;
+function bookedSheet(l, type, amount, nm, num) {
+  const dep = HUB.depositNumber || "0702640109", chat = "https://wa.me/" + waDigits(HUB.whatsapp || "256702640109") + "?text=" + encodeURIComponent("Hello, I booked a " + type + " ticket for " + l.title + " (" + money(amount) + ") on Tixora Hub. Name: " + nm + ". My WhatsApp: " + num + ". I have paid and I am sending the payment message.");
+  const close = sheet(h("div", { class: "bkok" }, h("div", { class: "tickc", text: "✓", "aria-hidden": "true" }), h("h2", { text: "Your ticket is booked" }),
+    h("p", { style: "margin:0", text: type + " ticket for " + l.title + ", in the name " + nm + ". The organiser has your request." }),
+    h("div", { class: "panel", style: "background:var(--surface2)" }, h("strong", { text: "To get your ticket, deposit " + money(amount) }), h("div", { class: "depnum", text: dep }),
+      h("button", { class: "pillbtn small", type: "button", text: "Copy number", onclick: () => navigator.clipboard.writeText(dep).then(() => toast("Copied")).catch(() => toast("Copy it by hand: " + dep)) }),
+      h("p", { class: "hint", style: "margin:0", text: "Then send us the payment message on WhatsApp. Your ticket will be sent to " + num + " after we confirm the payment." })),
+    h("a", { class: "gold", style: "text-decoration:none", href: chat, target: "_blank", rel: "noopener", text: "Open WhatsApp" }),
+    h("a", { class: "pillbtn", style: "text-decoration:none", href: "#/me", onclick: () => close(), text: "See my bookings" }), h("button", { class: "pillbtn", type: "button", text: "Close", onclick: () => close() })));
 }
 function groupSheet(l) {
   if (!S.user) { signIn(); return; }
@@ -209,29 +213,6 @@ function groupSheet(l) {
     h("button", { class: "gold", type: "button", text: "Create group", onclick: async (e) => { const name = n.value.trim(); if (name.length < 2) { err.textContent = "Give the group a name."; return; } e.target.disabled = true;
       const id = rid(); try { await setDoc(doc(db, "groups", id), { name, listing: l.id, listingTitle: l.title.slice(0, 80), owner: uid(), members: [uid()], createdAt: serverTimestamp() }); close(); location.hash = "#/g/" + id; } catch (x) { err.textContent = "Could not create the group."; e.target.disabled = false; } } }),
     h("button", { class: "pillbtn", type: "button", text: "Cancel", onclick: () => close() }));
-}
-
-/* ---------- payment result ---------- */
-function PayView(params) {
-  const box = h("div", { class: "panel" }), el = h("div", { style: "display:flex;flex-direction:column;gap:16px;max-width:560px" }, h("a", { class: "back", href: "#/", text: "← Events" }), box);
-  let ran = false;
-  async function update() {
-    if (!S.authReady) { box.replaceChildren(h("p", { class: "muted", text: "Checking your sign-in..." })); return; }
-    if (!S.user) { box.replaceChildren(needSignIn("Sign in with the same Google account you used to pay.")); return; }
-    if (ran) return; ran = true;
-    const tx = params.get("tx_ref"); if (!tx) { box.replaceChildren(h("p", { text: "Nothing to show here." })); return; }
-    if (params.get("status") === "cancelled") { box.replaceChildren(h("h2", { text: "Payment cancelled" }), h("p", { class: "muted", text: "No money was taken. You can try again from the event page." })); return; }
-    box.replaceChildren(h("h2", { text: "Confirming your payment..." }), h("p", { class: "muted", text: "This takes a few seconds. Please do not close this page." }));
-    try {
-      const r = await api("/api/pay/confirm", { tx_ref: tx, transaction_id: params.get("transaction_id") || "" });
-      if (r.status === "paid") box.replaceChildren(h("h2", { text: "You're in!" }), h("p", { class: "muted", style: "margin:0", text: r.listingTitle + " · " + r.type + " · " + money(r.amount) }), h("div", { class: "codebox", text: r.code }),
-        h("p", { style: "margin:0", text: "Show this personal number at the gate. The organiser may also send your ticket picture on WhatsApp." }), h("button", { class: "pillbtn", type: "button", text: "Copy number", onclick: () => navigator.clipboard.writeText(r.code).then(() => toast("Copied")).catch(() => toast("Copy it by hand.")) }), h("a", { class: "pillbtn", href: "#/me", text: "See my tickets" }));
-      else if (r.status === "paid_review") box.replaceChildren(h("h2", { text: "Payment received" }), h("p", { text: r.note || "The organiser will issue your ticket shortly." }), h("p", { class: "hint", text: "Reference: " + tx }));
-      else if (r.status === "failed") box.replaceChildren(h("h2", { text: "Payment did not go through" }), h("p", { class: "muted", text: "If money left your account, contact the organiser with the reference " + tx + "." }));
-      else box.replaceChildren(h("h2", { text: "Still waiting for the payment" }), h("p", { class: "muted", text: "The payment is not confirmed yet. Wait a minute and open this page again from \"My tickets\"." }), h("button", { class: "pillbtn", type: "button", text: "Check again", onclick: () => { ran = false; update(); } }));
-    } catch (e) { box.replaceChildren(h("h2", { text: "Could not confirm" }), h("p", { class: "muted", text: e.message }), h("button", { class: "pillbtn", type: "button", text: "Try again", onclick: () => { ran = false; update(); } })); }
-  }
-  return { el, update, done() {} };
 }
 
 /* ---------- groups ---------- */
@@ -275,46 +256,15 @@ function GroupView(id) {
 }
 
 /* ---------- people and me ---------- */
-function Person(id) {
-  const box = h("div", { class: "panel" }), el = h("div", { style: "display:flex;flex-direction:column;gap:16px;max-width:560px" }, h("a", { class: "back", href: "#/", text: "← Back" }), box);
-  let p = null, loaded = false;
-  getDoc(doc(db, "users", id)).then((s) => { p = s.exists() ? s.data() : null; loaded = true; update(); }).catch(() => { loaded = true; update(); });
+// Views that need a signed-in person are created only once sign-in is known.
+function lazy(make, why) {
+  let inner = null; const el = h("div");
   function update() {
-    if (!S.authReady) return; if (!S.user) { box.replaceChildren(needSignIn("Sign in to see profiles and follow people.")); return; }
-    if (id === uid()) { location.hash = "#/me"; return; }
-    if (!loaded) { box.replaceChildren(h("p", { class: "muted", text: "Loading..." })); return; } if (!p) { box.replaceChildren(h("p", { text: "This profile does not exist." })); return; }
-    const f = isFollowing("people", id);
-    box.replaceChildren(h("div", { class: "person" }, avatar(p), h("div", { class: "who" }, h("strong", { style: "font-size:1.2rem", text: p.name }), p.bio ? h("small", { text: p.bio }) : null)),
-      h("button", { class: f ? "pillbtn on" : "gold", type: "button", text: f ? "✓ Following" : "Follow", onclick: () => follow("people", id) }),
-      h("p", { class: "hint", style: "margin:0", text: "When you both follow each other you are friends, and you can see events they choose to share." }));
+    if (!S.authReady) return;
+    if (!S.user) { if (inner) { inner.done(); inner = null; } el.replaceChildren(needSignIn(why)); return; }
+    if (!inner) { inner = make(); el.replaceChildren(inner.el); } inner.update();
   }
-  return { el, update, done() {} };
-}
-function Me() {
-  const box = h("div", { style: "display:flex;flex-direction:column;gap:16px" }), el = h("div", { style: "display:flex;flex-direction:column;gap:16px;max-width:640px" }, h("div", { class: "hello" }, h("h1", { text: "Me" })), box);
-  let drawn = "";
-  function update() {
-    if (!S.authReady) return; if (!S.user) { drawn = ""; box.replaceChildren(needSignIn("An account is free. Sign in to follow organisers, go with friends and get tickets.")); return; }
-    const key = JSON.stringify([S.profile, S.follows, S.payments.map((p) => p.status + p.code), S.listings.length]); if (key === drawn) return; drawn = key;
-    const nm = h("input", { id: "pName", type: "text", maxlength: "60", value: (S.profile && S.profile.name) || "" }), bio = h("input", { id: "pBio", type: "text", maxlength: "160", value: (S.profile && S.profile.bio) || "", placeholder: "A line about you" });
-    const show = h("input", { id: "pShow", type: "checkbox", checked: !!(S.profile && S.profile.showGoing), style: "width:22px;height:22px;accent-color:#FFB52E" });
-    const orgName = (e) => (S.listings.find((l) => l.staff === e) || {}).staffName || e;
-    box.replaceChildren(
-      h("form", { class: "panel", novalidate: true, onsubmit: async (e) => { e.preventDefault(); try {
-        await setDoc(doc(db, "users", uid()), { name: nm.value.trim().slice(0, 60) || myName(), photo: ((S.profile && S.profile.photo) || S.user.photoURL || "").slice(0, 400), bio: bio.value.trim().slice(0, 160), showGoing: show.checked, updatedAt: serverTimestamp() });
-        await Promise.all([...S.going.entries()].filter(([, g]) => g.visible !== show.checked).map(([l]) => updateDoc(doc(db, "going", l + "_" + uid()), { visible: show.checked }))); toast("Profile saved"); } catch (x) { toast("Could not save."); } } },
-        h("div", { class: "person" }, avatar(S.profile || { name: S.user.displayName, photo: S.user.photoURL }), h("div", { class: "who" }, h("strong", { text: S.user.email }))),
-        h("div", { class: "field" }, h("label", { for: "pName", text: "Name" }), nm), h("div", { class: "field" }, h("label", { for: "pBio", text: "About you" }), bio),
-        h("label", { class: "row", style: "flex-wrap:nowrap;cursor:pointer" }, show, h("span", { text: "Let friends (people who follow me and I follow back) see events I'm going to" })),
-        h("div", { class: "row" }, h("button", { class: "gold", type: "submit", text: "Save" }), h("button", { class: "pillbtn", type: "button", text: "Share my profile link", onclick: () => share("Follow me on Tixora Hub.", hubLink("#/u/" + uid())) }), h("button", { class: "pillbtn", type: "button", text: "Sign out", onclick: () => signOut(auth) }))),
-      h("section", { class: "panel" }, h("h2", { text: "My tickets" }), ...(S.payments.length ? S.payments.map((p) => h("div", { class: "person" }, h("div", { class: "who" }, h("strong", { text: p.listingTitle }), h("small", { text: p.type + " · " + money(p.amount) })),
-        p.status === "paid" ? h("span", { class: "codebox", style: "font-size:1.2rem;padding:6px 12px;letter-spacing:.1em", text: p.code }) : h("a", { class: "badge " + (p.status === "paid_review" ? "warn" : p.status === "failed" ? "bad" : ""), href: "#/pay?tx_ref=" + p.id, text: p.status === "paid_review" ? "Paid · being sorted" : p.status === "failed" ? "Failed" : "Open to confirm" }))) : [empty("No tickets yet.")])),
-      h("section", { class: "panel" }, h("h2", { text: "Following" }),
-        h("div", { class: "row" }, ...S.follows.cats.map((c) => h("button", { class: "pillbtn small on", type: "button", text: "✓ " + (KIND_NAME[c] || c) + "s", onclick: () => follow("cats", c) })), ...S.follows.orgs.map((o) => h("button", { class: "pillbtn small on", type: "button", text: "✓ " + orgName(o), onclick: () => follow("orgs", o) })), ...S.follows.people.map((p) => h("button", { class: "pillbtn small on", type: "button", text: "✓ " + ((users.get(p) || {}).name || "Person"), onclick: () => follow("people", p) }))),
-        !S.follows.cats.length && !S.follows.orgs.length && !S.follows.people.length ? empty("Follow organisers, categories and people from event pages.") : null));
-    S.follows.people.filter((p) => !users.has(p)).forEach((p) => getDoc(doc(db, "users", p)).then((s) => { if (s.exists()) { users.set(p, s.data()); drawn = ""; update(); } }).catch(() => {}));
-  }
-  return { el, update, done() {} };
+  return { el, update, done() { if (inner) inner.done(); } };
 }
 
 /* ---------- router ---------- */
@@ -325,10 +275,16 @@ function route() {
   // The payment company may put its answer before the # instead of after it, so read both places.
   new URLSearchParams(location.search).forEach((val, k) => { if (!params.has(k)) params.set(k, val); });
   let v, r = "home";
-  if (seg[0] === "e" && seg[1]) v = EventView(seg[1]); else if (seg[0] === "pay") { v = PayView(params); } else if (seg[0] === "groups") { v = Groups(); r = "groups"; } else if (seg[0] === "g" && seg[1]) { v = GroupView(seg[1]); r = "groups"; }
-  else if (seg[0] === "u" && seg[1]) { v = Person(seg[1]); r = "me"; } else if (seg[0] === "me") { v = Me(); r = "me"; } else v = Discover();
+  if (seg[0] === "e" && seg[1]) v = EventView(seg[1]); else if (seg[0] === "groups") { v = Groups(); r = "groups"; } else if (seg[0] === "g" && seg[1]) { v = GroupView(seg[1]); r = "groups"; }
+  else if (seg[0] === "u" && seg[1]) { if (S.user && seg[1] === uid()) { location.replace("#/me"); return; } v = lazy(() => Profile(seg[1], params), "Sign in to see profiles, follow people and send messages."); r = seg[1] === uid() ? "me" : "feed"; }
+  else if (seg[0] === "me") { v = lazy(() => Profile(uid(), params), "An account is free. Sign in to post photos, follow people, message friends and book tickets."); r = "me"; }
+  else if (seg[0] === "feed") { v = lazy(() => Feed(), "Sign in to see photos from people on Tixora Hub."); r = "feed"; }
+  else if (seg[0] === "inbox") { v = lazy(() => Inbox(), "Sign in to send and receive messages."); r = "inbox"; }
+  else if (seg[0] === "m" && seg[1]) { v = lazy(() => Chat(seg[1]), "Sign in to send and receive messages."); r = "inbox"; }
+  else v = Discover();
   v.path = raw; cur = v; $("#view").replaceChildren(v.el); document.querySelectorAll(".nav a").forEach((a) => a.classList.toggle("on", a.dataset.r === r)); v.update(); window.scrollTo(0, 0);
 }
+initSocial({ S, uid, signIn, needSignIn, avatar, empty, share, hubLink, myName, follow, changed, get auth() { return auth; }, signOut, sheet, HUB, KIND_NAME, ms, when });
 $("#logo").src = TIXORA_MARK; $("#tixLink").href = HUB.tixoraUrl; $("#btnIn").addEventListener("click", signIn);
 window.addEventListener("hashchange", route);
 if (!configured) { $("#noconf").hidden = false; S.loaded = true; route(); }
