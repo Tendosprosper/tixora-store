@@ -1,11 +1,11 @@
 import { $, h, fmtDay, initials, toast, money, waDigits, TIXORA_MARK, welcome, configured, app, db, collection, doc, onSnapshot, query, where, setDoc, getDoc, deleteDoc, updateDoc, serverTimestamp, getDocs } from "./common.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { HUB } from "./hub-config.js";
-import { initSocial, Feed, Profile, Inbox, Chat, congrats, watchUnread, cacheMe, usernameSheet, U } from "./social.js";
+import { initSocial, Feed, Profile, Inbox, Chat, congrats, watchUnread, cacheMe, usernameSheet, orderUnseen, payIdSheet, U } from "./social.js";
 
 const KINDS = [["all", "All"], ["concert", "Concerts"], ["game", "Games"], ["party", "Parties"], ["other", "Other"]];
 const KIND_NAME = { concert: "Concert", game: "Game", party: "Party", other: "Event" };
-const S = { user: null, authReady: false, profile: null, follows: { orgs: [], cats: [], people: [] }, listings: [], loaded: false, going: new Map(), groups: [], fol: new Set(), isStaff: false, unread: false, tab: "foryou", kind: "all", q: "", rank: null };
+const S = { user: null, authReady: false, profile: null, follows: { orgs: [], cats: [], people: [] }, listings: [], loaded: false, going: new Map(), groups: [], fol: new Set(), orders: [], isStaff: false, unread: false, tab: "foryou", kind: "all", q: "", rank: null };
 const subs = { user: [], view: [] };
 const users = new Map();   // uid -> {name, photo}
 let cur = null;            // the open view: { update(), done() }
@@ -37,7 +37,7 @@ const needSignIn = (why) => h("div", { class: "panel" }, h("h2", { text: "Sign i
 function stopUser() { subs.user.forEach((f) => f()); subs.user = []; }
 function startUser(u) {
   stopUser();
-  S.profile = null; S.follows = { orgs: [], cats: [], people: [] }; S.going = new Map(); S.groups = []; S.fol = new Set(); S.isStaff = false; S.unread = false;
+  S.profile = null; S.follows = { orgs: [], cats: [], people: [] }; S.going = new Map(); S.groups = []; S.fol = new Set(); S.orders = []; S.isStaff = false; S.unread = false;
   if (!u) { S.rank = null; changed(); return; }
   subs.user.push(onSnapshot(doc(db, "users", u.uid), (s) => { S.profile = s.exists() ? s.data() : null; if (S.profile) { users.set(u.uid, { name: S.profile.name, photo: S.profile.photo }); cacheMe(S.profile); if (S.profile.verified && S.profile.verifiedSeen === false && !S.cheered) { S.cheered = true; congrats((S.profile.name || "").split(" ")[0]); updateDoc(doc(db, "users", u.uid), { verifiedSeen: true }).catch(() => {}); } } changed(); }, () => {}));
   subs.user.push(onSnapshot(doc(db, "follows", u.uid), (s) => { const d = s.exists() ? s.data() : {}; S.follows = { orgs: d.orgs || [], cats: d.cats || [], people: d.people || [] }; S.rank = null; changed(); }, () => {}));
@@ -45,7 +45,8 @@ function startUser(u) {
   subs.user.push(onSnapshot(query(collection(db, "groups"), where("members", "array-contains", u.uid)), (s) => { S.groups = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => ms(b.createdAt) - ms(a.createdAt)); changed(); }, () => {}));
   subs.user.push(onSnapshot(query(collection(db, "fol"), where("a", "==", u.uid)), (s2) => { S.fol = new Set(s2.docs.map((d) => d.data().b)); changed(); }, () => {}));
   if (u.email) getDoc(doc(db, "staff", u.email.toLowerCase())).then((s2) => { S.isStaff = s2.exists(); changed(); }).catch(() => {});
-  subs.user.push(watchUnread((v) => { S.unread = v; const p = document.querySelector("#pipInbox"); if (p) p.hidden = !v; }));
+  subs.user.push(watchUnread((v) => { S.unread = v; pip(); }));
+  if (u.email) subs.user.push(onSnapshot(query(collection(db, "orders"), where("buyer", "==", u.email.toLowerCase())), (s2) => { S.orders = s2.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => ms(b.createdAt) - ms(a.createdAt)); pip(); changed(); }, () => {}));
 }
 async function ensureProfile(u) {
   let first = false;
@@ -101,14 +102,15 @@ function Discover() {
     q, chips, tabs, list);
   function update() {
     chips.replaceChildren(...KINDS.map(([k, n]) => h("button", { class: "pillbtn" + (S.kind === k ? " on" : ""), type: "button", text: n, "aria-pressed": String(S.kind === k), onclick: () => { S.kind = k; update(); } })));
-    tabs.replaceChildren(...[["foryou", "For you"], ["all", "All events"], ["following", "Following"]].map(([k, n]) => h("button", { class: "pillbtn small" + (S.tab === k ? " on" : ""), type: "button", text: n, onclick: () => { S.tab = k; update(); } })));
+    tabs.replaceChildren(...[["foryou", "For you"], ["all", "All events"], ["following", "Following"], ["past", "Past"]].map(([k, n]) => h("button", { class: "pillbtn small" + (S.tab === k ? " on" : ""), type: "button", text: n, onclick: () => { S.tab = k; update(); } })));
     let L = S.tab === "foryou" ? forYou() : S.listings.slice().sort((a, b) => String(a.date || "9").localeCompare(String(b.date || "9")));
-    if (S.tab !== "foryou") L = L.filter((l) => !ended(l)); else L = L.filter((l) => !ended(l) || S.q);
+    if (S.tab === "past") L = L.filter(ended).sort((x, y) => String(y.date).localeCompare(String(x.date)));
+    else if (S.tab !== "foryou") L = L.filter((l) => !ended(l)); else L = L.filter((l) => !ended(l) || S.q);
     if (S.tab === "following") L = L.filter((l) => S.follows.orgs.includes(l.staff) || S.follows.cats.includes(l.kind));
     if (S.kind !== "all") L = L.filter((l) => l.kind === S.kind);
     const t = S.q.trim().toLowerCase(); if (t) L = L.filter((l) => (l.title + " " + l.location + " " + l.staffName + " " + (KIND_NAME[l.kind] || "")).toLowerCase().includes(t));
     if (!S.loaded) { list.replaceChildren(empty("Loading events...")); return; }
-    list.replaceChildren(...(L.length ? L.map(card) : [empty(S.tab === "following" ? (S.user ? "Follow organisers or categories to see their events here." : "Sign in and follow organisers to see their events here.") : "No events match. Try another search or category.")]));
+    list.replaceChildren(...(L.length ? L.map(card) : [empty(S.tab === "past" ? "No past events yet." : S.tab === "following" ? (S.user ? "Follow organisers or categories to see their events here." : "Sign in and follow organisers to see their events here.") : "No events match. Try another search or category.")]));
   }
   return { el, update, done() {} };
 }
@@ -192,18 +194,19 @@ function ticketSheet(l) {
     const amount = (tp.find((p) => p[0] === type) || [0, 0])[1], id = "o" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     try {
       await Promise.race([setDoc(doc(db, "orders", id), { listing: l.id, listingTitle: l.title.slice(0, 80), staff: l.staff, buyer: S.user.email.toLowerCase(), name: nm, whatsapp: num, type, amount, ref: "BOOKED", paid: false, status: "new", hubUid: uid(), hubUser: String((S.profile && S.profile.username) || ""), createdAt: serverTimestamp() }), new Promise((_, no) => setTimeout(() => no(new Error("slow")), 15000))]);
-      close(); bookedSheet(l, type, amount, nm, num);
+      close(); bookedSheet(l, type, amount, nm, num, { id, listingTitle: l.title });
     } catch (e) { err.textContent = e && e.code === "permission-denied" ? "The booking was refused. The event may no longer be on sale." : "Could not send your booking. Check your connection and try again."; go.disabled = false; drawChoice(); }
   });
 }
-function bookedSheet(l, type, amount, nm, num) {
+function bookedSheet(l, type, amount, nm, num, ord) {
   const dep = HUB.depositNumber || "0702640109", chat = "https://wa.me/" + waDigits(HUB.whatsapp || "256702640109") + "?text=" + encodeURIComponent("Hello, I booked a " + type + " ticket for " + l.title + " (" + money(amount) + ") on Tixora Hub. Name: " + nm + ". My WhatsApp: " + num + ". I have paid and I am sending the payment message.");
   const close = sheet(h("div", { class: "bkok" }, h("div", { class: "tickc", text: "✓", "aria-hidden": "true" }), h("h2", { text: "Your ticket is booked" }),
     h("p", { style: "margin:0", text: type + " ticket for " + l.title + ", in the name " + nm + ". The organiser has your request." }),
     h("div", { class: "panel", style: "background:var(--surface2)" }, h("strong", { text: "To get your ticket, deposit " + money(amount) }), h("div", { class: "depnum", text: dep }),
       h("button", { class: "pillbtn small", type: "button", text: "Copy number", onclick: () => navigator.clipboard.writeText(dep).then(() => toast("Copied")).catch(() => toast("Copy it by hand: " + dep)) }),
       h("p", { class: "hint", style: "margin:0", text: "Then send us the payment message on WhatsApp. Your ticket will be sent to " + num + " after we confirm the payment." })),
-    h("a", { class: "gold", style: "text-decoration:none", href: chat, target: "_blank", rel: "noopener", text: "Open WhatsApp" }),
+    h("button", { class: "gold", type: "button", text: "I have paid", onclick: () => { close(); payIdSheet(ord); } }),
+    h("a", { class: "pillbtn", style: "text-decoration:none", href: chat, target: "_blank", rel: "noopener", text: "Open WhatsApp" }),
     h("a", { class: "pillbtn", style: "text-decoration:none", href: "#/me", onclick: () => close(), text: "See my bookings" }), h("button", { class: "pillbtn", type: "button", text: "Close", onclick: () => close() })));
 }
 function groupSheet(l) {
@@ -268,6 +271,7 @@ function lazy(make, why) {
 }
 
 /* ---------- router ---------- */
+function pip() { const p = document.querySelector("#pipInbox"); if (p) p.hidden = !(S.user && (S.unread || orderUnseen(S.orders))); }
 function changed() { if (cur) cur.update(); const a = $("#meLink"); a.hidden = !S.user; $("#btnIn").hidden = !!S.user; if (S.user) { a.textContent = S.profile && S.profile.photo ? "" : initials(myName()); a.style.backgroundImage = S.profile && S.profile.photo ? "url(" + S.profile.photo + ")" : ""; } loadRank(); }
 function route() {
   subs.view.forEach((f) => f()); subs.view = []; if (cur) cur.done();
@@ -284,7 +288,7 @@ function route() {
   else v = Discover();
   v.path = raw; cur = v; $("#view").replaceChildren(v.el); document.querySelectorAll(".nav a").forEach((a) => a.classList.toggle("on", a.dataset.r === r)); v.update(); window.scrollTo(0, 0);
 }
-initSocial({ S, uid, signIn, needSignIn, avatar, empty, share, hubLink, myName, follow, changed, get auth() { return auth; }, signOut, sheet, HUB, KIND_NAME, ms, when });
+initSocial({ pip, S, uid, signIn, needSignIn, avatar, empty, share, hubLink, myName, follow, changed, get auth() { return auth; }, signOut, sheet, HUB, KIND_NAME, ms, when });
 $("#logo").src = TIXORA_MARK; $("#tixLink").href = HUB.tixoraUrl; $("#btnIn").addEventListener("click", signIn);
 window.addEventListener("hashchange", route);
 if (!configured) { $("#noconf").hidden = false; S.loaded = true; route(); }
