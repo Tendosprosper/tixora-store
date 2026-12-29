@@ -157,3 +157,16 @@ a{color:var(--gold)}
 .nav a .pip{position:absolute;top:6px;right:10px;width:9px;height:9px;border-radius:50%;background:#FF4D6A}
 .nav a{position:relative}
 @media (max-width:420px){.nav a{padding:12px 16px}}
+
+/* ---------- comments and ticket pictures ---------- */
+.cmbox{display:flex;flex-direction:column;gap:10px;min-width:0}
+.cmbox h3{margin:0;font-size:1rem}
+.cmts{display:flex;flex-direction:column;gap:10px;max-height:34vh;overflow-y:auto}
+.cm{display:flex;flex-direction:column;gap:2px;min-width:0}
+.cmh{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cmt{overflow-wrap:anywhere;white-space:pre-wrap}
+.linkbtn{background:none;border:0;color:var(--muted);text-decoration:underline;cursor:pointer;padding:4px 2px;font:inherit;font-size:.85rem}
+.ordc{padding:14px 0;border-bottom:1px solid var(--line);display:flex;flex-direction:column;min-width:0}
+.ordc:last-child{border-bottom:0}
+.tkhold{margin-top:10px}
+.tkimg{width:100%;height:auto;border-radius:14px;display:block;background:#000}
