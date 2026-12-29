@@ -1,6 +1,6 @@
 // Tixora Hub: people, posts, likes, follows, messages, verified tick.
 // hub.js calls initSocial() once and then uses the views returned here.
-import { $, h, initials, toast, money, waDigits, db, collection, doc, onSnapshot, query, where, setDoc, getDoc, getDocs, deleteDoc, updateDoc, serverTimestamp, writeBatch, orderBy, limit } from "./common.js";
+import { $, h, initials, toast, money, waDigits, renderTicket, db, collection, doc, onSnapshot, query, where, setDoc, getDoc, getDocs, deleteDoc, updateDoc, serverTimestamp, writeBatch, orderBy, limit } from "./common.js";
 
 let X = null; // shared context from hub.js: S, uid, signIn, needSignIn, avatar, empty, share, hubLink, myName, follow, changed, auth, signOut, sheet, HUB, KIND_NAME, ms, when
 export const U = new Map(); // uid -> public profile {name, photo, username, verified, bio}
@@ -8,12 +8,19 @@ const NAME_OK = /^[a-z0-9_.]{3,20}$/;
 
 export function initSocial(ctx) { X = ctx; }
 
+/* ---------- ticket updates the buyer has not seen yet ---------- */
+const SEEN_KEY = "hubSeenOrders";
+const readSeen = () => { try { return JSON.parse(localStorage.getItem(SEEN_KEY) || "{}") || {}; } catch (e) { return {}; } };
+export const orderUnseen = (orders) => { const seen = readSeen(); return (orders || []).some((o) => o.status !== "new" && seen[o.id] !== o.status); };
+export function markSeen(orders) { const seen = readSeen(); (orders || []).forEach((o) => { if (o.status !== "new") seen[o.id] = o.status; }); try { localStorage.setItem(SEEN_KEY, JSON.stringify(seen)); } catch (e) {} }
+
 /* ---------- small pieces ---------- */
 const TICK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#1D9BF0" d="M12 1.6l2.5 1.8 3.1-.1 1 2.9 2.5 1.9-1 3 1 3-2.5 1.9-1 2.9-3.1-.1L12 22.4l-2.5-1.8-3.1.1-1-2.9-2.5-1.9 1-3-1-3 2.5-1.9 1-2.9 3.1.1z"/><path d="M7.9 12.2l2.8 2.8 5.4-5.6" stroke="#fff" stroke-width="2.3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 export const tick = () => { const s = h("span", { class: "tick", role: "img", "aria-label": "Verified" }); s.innerHTML = TICK; return s; };
 const nameLine = (p, fallback) => h("span", { class: "nm" }, h("span", { class: "t", text: (p && p.name) || fallback || "Person" }), p && p.verified ? tick() : null);
 const handle = (p) => (p && p.username ? "@" + p.username : "");
 const HEART = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.8 5.6a5.4 5.4 0 0 0-7.6 0L12 6.8l-1.2-1.2a5.4 5.4 0 0 0-7.6 7.6L12 22l8.8-8.8a5.4 5.4 0 0 0 0-7.6z"/></svg>';
+const CHAT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>';
 const svg = (html) => { const s = h("span", { style: "display:inline-flex" }); s.innerHTML = html; return s; };
 const uid = () => X.uid();
 const needName = () => !(X.S.profile && X.S.profile.username);
@@ -84,12 +91,31 @@ async function toggleLike(p) {
 const likeBtn = (p, onchange) => { const b = h("button", { class: "likebtn" + (p.likers.includes(uid()) ? " on" : ""), type: "button", "aria-label": "Like" }); const draw = () => { b.className = "likebtn" + (p.likers.includes(uid()) ? " on" : ""); b.replaceChildren(svg(HEART), String(p.likers.length)); }; draw(); b.addEventListener("click", async () => { await toggleLike(p); draw(); if (onchange) onchange(); }); return b; };
 const mkPost = (d) => ({ id: d.id, ...d.data(), likers: Array.isArray(d.data().likers) ? d.data().likers : [] });
 
+function commentsBox(p) {
+  let list = [], seen = false;
+  const ul = h("div", { class: "cmts" }), inp = h("input", { id: "cmIn", class: "search", type: "text", maxlength: "300", placeholder: "Add a comment", "aria-label": "Add a comment", autocomplete: "off" });
+  const form = h("form", { class: "sendrow", novalidate: true, onsubmit: async (e) => {
+    e.preventDefault(); if (!X.S.user) return X.signIn(); if (!requireName()) return; const t = inp.value.trim(); if (!t) return; inp.value = "";
+    try { await setDoc(doc(db, "comments", "c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7)), { post: p.id, uid: uid(), username: X.S.profile.username, name: String(X.S.profile.name || X.myName()).slice(0, 60), text: t.slice(0, 300), createdAt: serverTimestamp() }); }
+    catch (x) { toast("Could not post your comment."); inp.value = t; } } }, inp, h("button", { class: "gold", type: "submit", text: "Send", style: "min-height:50px" }));
+  const el = h("div", { class: "cmbox" }, h("h3", { text: "Comments" }), ul, form);
+  function draw() {
+    ul.replaceChildren(...(list.length ? list.map((c) => { const pr = U.get(c.uid) || { name: c.name, username: c.username }, mine = X.S.user && (c.uid === uid() || p.uid === uid());
+      return h("div", { class: "cm" }, h("div", { class: "cmh" }, h("a", { href: "#/u/" + c.uid, style: "color:inherit;text-decoration:none", onclick: () => { const o = document.querySelector(".overlay"); if (o) o.click(); } }, h("strong", null, nameLine(pr, c.name))), h("span", { class: "hint", text: handle(pr) || handle(c) }), h("span", { class: "hint", text: X.when(c.createdAt) }),
+        mine ? h("button", { class: "linkbtn", type: "button", "aria-label": "Delete comment", text: "Delete", onclick: async () => { try { await deleteDoc(doc(db, "comments", c.id)); } catch (e) { toast("Could not delete."); } } }) : null), h("div", { class: "cmt", text: c.text })); }) : [h("p", { class: "muted", style: "margin:0", text: "No comments yet. Be the first." })]));
+  }
+  const unsub = onSnapshot(query(collection(db, "comments"), where("post", "==", p.id)), (s) => {
+    if (el.isConnected) seen = true; else if (seen) { unsub(); return; }
+    list = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (X.ms(a.createdAt) || Date.now()) - (X.ms(b.createdAt) || Date.now())); loadUsers(list.map((c) => c.uid)).then(draw); draw(); }, () => {});
+  return el;
+}
+
 export function openPost(p) {
   const au = U.get(p.uid) || { name: p.name, username: p.username };
   const mine = X.S.user && p.uid === uid();
   const close = X.sheet(h("a", { class: "person", href: "#/u/" + p.uid, style: "text-decoration:none;color:inherit", onclick: () => close() }, X.avatar(au), h("div", { class: "who" }, h("strong", null, nameLine(au, p.name)), h("small", { text: handle(au) || handle(p) }))),
     h("img", { class: "bigpost", src: p.img, alt: p.cap || "Photo" }), p.cap ? h("p", { style: "margin:0;overflow-wrap:anywhere;white-space:pre-wrap", text: p.cap }) : null,
-    h("div", { class: "row" }, likeBtn(p), h("span", { class: "hint", text: X.when(p.createdAt) })),
+    h("div", { class: "row" }, likeBtn(p), h("span", { class: "hint", text: X.when(p.createdAt) })), commentsBox(p),
     mine ? h("button", { class: "pillbtn danger", type: "button", text: "Delete this post", onclick: async () => { try { await deleteDoc(doc(db, "posts", p.id)); toast("Post deleted"); close(); } catch (e) { toast("Could not delete."); } } }) : null,
     h("button", { class: "pillbtn", type: "button", text: "Close", onclick: () => close() }));
 }
@@ -132,33 +158,35 @@ const followBtn = (id) => { if (id === uid()) return null; const on = X.S.fol.ha
 
 /* ---------- feed ---------- */
 export function Feed() {
-  let posts = [], loaded = false, tab = "all", results = null, qv = "", t = 0;
+  let posts = [], loaded = false, tab = "all", results = null, qv = "", t = 0, counts = new Map();
   const list = h("div", { style: "display:flex;flex-direction:column;gap:16px" }), res = h("div", { class: "panel", hidden: true }), tabs = h("div", { class: "row" });
   const q = h("input", { class: "search", type: "search", placeholder: "Search people by username", "aria-label": "Search people", oninput: (e) => { qv = e.target.value; clearTimeout(t); t = setTimeout(async () => { if (qv.trim().length < 2) { results = null; draw(); return; } try { results = await findPeople(qv); } catch (x) { results = []; } draw(); }, 280); } });
   const add = h("button", { class: "gold", type: "button", text: "+ Post", style: "min-height:50px;padding:0 18px", onclick: () => newPostSheet() });
-  const el = h("div", { style: "display:flex;flex-direction:column;gap:16px" }, h("div", { class: "hello" }, h("h1", { text: "Feed" }), h("p", { text: "Photos from people on Tixora Hub. Verified accounts come first." })), h("div", { class: "top2" }, q, add), res, tabs, list);
+  const el = h("div", { style: "display:flex;flex-direction:column;gap:16px" }, h("div", { class: "hello" }, h("h1", { text: "Feed" }), h("p", { text: "Photos from people on Tixora Hub. A verified account's new post stays on top for 10 minutes." })), h("div", { class: "top2" }, q, add), res, tabs, list);
   const sub = onSnapshot(query(collection(db, "posts"), orderBy("createdAt", "desc"), limit(80)), (s) => { posts = s.docs.map(mkPost); loaded = true; loadUsers(posts.map((p) => p.uid)).then(draw); draw(); }, () => { loaded = true; draw(); });
+  const csub = onSnapshot(query(collection(db, "comments"), orderBy("createdAt", "desc"), limit(600)), (s) => { counts = new Map(); s.docs.forEach((d) => { const k = d.data().post; counts.set(k, (counts.get(k) || 0) + 1); }); draw(); }, () => {});
+  const tm = setInterval(() => draw(), 30000); // when a verified post's 10 minutes are over, newer posts move above it
   function draw() {
     tabs.replaceChildren(...[["all", "For you"], ["following", "Following"]].map(([k, n]) => h("button", { class: "pillbtn small" + (tab === k ? " on" : ""), type: "button", text: n, onclick: () => { tab = k; draw(); } })));
     res.hidden = results === null; if (results !== null) res.replaceChildren(...(results.length ? results.map((p) => personRow(p.id, followBtn(p.id))) : [X.empty("No one with that username.")]));
     if (!loaded) { list.replaceChildren(X.empty("Loading posts...")); return; }
     let L = posts.slice(); if (tab === "following") L = L.filter((p) => X.S.fol.has(p.uid) || p.uid === uid());
-    const vs = (p) => ((U.get(p.uid) || {}).verified ? 1 : 0); L.sort((a, b) => vs(b) - vs(a) || X.ms(b.createdAt) - X.ms(a.createdAt));
+    const age = (p) => Date.now() - (X.ms(p.createdAt) || Date.now()), top = (p) => ((U.get(p.uid) || {}).verified && age(p) < 600000 ? 1 : 0); L.sort((a, b) => top(b) - top(a) || (X.ms(b.createdAt) || Date.now()) - (X.ms(a.createdAt) || Date.now()));
     list.replaceChildren(...(L.length ? L.map(feedCard) : [X.empty(tab === "following" ? (X.S.user ? "Follow people to see their posts here." : "Sign in and follow people to see their posts here.") : "No posts yet. Be the first to post a photo.")]));
   }
   function feedCard(p) {
     const au = U.get(p.uid) || { name: p.name, username: p.username, photo: p.photo };
     return h("article", { class: "feedcard" }, h("a", { class: "who", href: "#/u/" + p.uid }, X.avatar(au), h("div", { class: "person", style: "flex:1" }, h("div", { class: "who" }, h("strong", null, nameLine(au, p.name)), h("small", { text: (handle(au) || handle(p)) + " · " + X.when(p.createdAt) })))),
       h("button", { class: "pic", type: "button", "aria-label": "Open photo", style: "background-image:url(" + p.img + ")", onclick: () => { location.hash = "#/u/" + p.uid + "?post=" + p.id; } }),
-      p.cap ? h("div", { class: "cap", text: p.cap }) : null, h("div", { class: "act" }, likeBtn(p)));
+      p.cap ? h("div", { class: "cap", text: p.cap }) : null, h("div", { class: "act" }, likeBtn(p), h("button", { class: "likebtn", type: "button", "aria-label": "Comments", onclick: () => openPost(p) }, svg(CHAT), String(counts.get(p.id) || 0))));
   }
-  return { el, update: draw, done() { sub(); } };
+  return { el, update: draw, done() { sub(); csub(); clearInterval(tm); } };
 }
 
 /* ---------- profile (anyone, including me) ---------- */
 export function Profile(id, params) {
   const self = X.S.user && id === uid();
-  let p = null, loaded = false, posts = [], liked = [], tab = "posts", following = [], followers = [], fLoaded = false, orders = [];
+  let p = null, loaded = false, posts = [], liked = [], tab = (params && params.get("tab")) || "posts", following = [], followers = [], fLoaded = false, orders = [];
   const box = h("div", { class: "prof" }), el = h("div", { style: "display:flex;flex-direction:column;gap:16px;max-width:640px" }, box);
   const subs = [];
   const watch = () => {
@@ -168,7 +196,6 @@ export function Profile(id, params) {
     subs.push(onSnapshot(query(collection(db, "fol"), where("b", "==", id)), (s) => { followers = s.docs.map((d) => d.data().a); loadUsers(followers).then(draw); draw(); }, () => {}));
     if (self) {
       subs.push(onSnapshot(query(collection(db, "posts"), where("likers", "array-contains", id)), (s) => { liked = s.docs.map(mkPost).sort((a, b) => X.ms(b.createdAt) - X.ms(a.createdAt)); loadUsers(liked.map((x) => x.uid)); draw(); }, () => {}));
-      if (X.S.user.email) subs.push(onSnapshot(query(collection(db, "orders"), where("buyer", "==", X.S.user.email.toLowerCase())), (s) => { orders = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => X.ms(b.createdAt) - X.ms(a.createdAt)); draw(); }, () => {}));
     }
   };
   let opened = false; function openFromLink() { const pid = params && params.get("post"); if (!pid || opened) return; const f = posts.find((x) => x.id === pid); if (f) { opened = true; openPost(f); } }
@@ -204,8 +231,17 @@ export function Profile(id, params) {
       h("div", { class: "row" }, h("a", { class: "gold", style: "text-decoration:none", href: t + "staff.html", target: "_blank", rel: "noopener", text: "Booking requests" }), h("a", { class: "pillbtn", style: "text-decoration:none", href: t + "staff.html", target: "_blank", rel: "noopener", text: "Create tickets" }), h("a", { class: "pillbtn", style: "text-decoration:none", href: t + "events.html", target: "_blank", rel: "noopener", text: "Promote an event" })));
   }
   function ticketsPanel() {
-    const lab = { new: "Waiting for the organiser", issued: "Ticket sent to your WhatsApp", rejected: "Not approved" };
-    return h("section", { class: "panel" }, h("h2", { text: "My tickets" }), ...(orders.length ? orders.map((o) => h("div", { class: "row2" }, h("div", { class: "who" }, h("strong", { text: o.listingTitle }), h("small", { text: (o.type || "") + " · " + money(o.amount) + " · " + (lab[o.status] || o.status) })), o.status === "issued" && o.code ? h("span", { class: "codebox", style: "font-size:1.1rem;padding:6px 12px;letter-spacing:.1em", text: o.code }) : null)) : [X.empty("No bookings yet. Open an event and tap Book ticket.")]));
+    orders = X.S.orders || []; markSeen(orders); X.pip();
+    const lab = { new: "Waiting for the organiser", issued: "Your ticket is ready", rejected: "Payment not received" };
+    return h("section", { class: "panel" }, h("h2", { text: "My tickets" }), ...(orders.length ? orders.map(orderCard) : [X.empty("No bookings yet. Open an event and tap Book ticket.")]));
+    function orderCard(o) {
+      const box = h("div", { class: "ordc" }, h("div", { class: "row2", style: "border:0;padding:0" }, h("div", { class: "who" }, h("strong", { text: o.listingTitle }), h("small", { text: (o.type || "") + " · " + money(o.amount) + " · " + (lab[o.status] || o.status) })), o.status === "issued" && o.code ? h("span", { class: "codebox", style: "font-size:1.1rem;padding:6px 12px;letter-spacing:.1em", text: o.code }) : null));
+      if (o.status === "issued" && o.code) ticketPicture(o, box);
+      else if (o.status === "rejected") box.append(h("p", { class: "muted", style: "margin:8px 0 0", text: "The organiser did not receive your payment. Check the number you paid and contact them on WhatsApp." }));
+      else if (o.ref && o.ref !== "BOOKED") box.append(h("p", { class: "muted", style: "margin:8px 0 0", text: "Payment ID sent: " + o.ref + ". The organiser is checking it." }));
+      else box.append(h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "gold", style: "min-height:42px", type: "button", text: "I have paid", onclick: () => payIdSheet(o) }), h("span", { class: "hint", text: "Send the payment message or ID after you deposit." })));
+      return box;
+    }
   }
   function settingsPanel() {
     const show = h("input", { id: "pShow", type: "checkbox", style: "width:22px;height:22px;accent-color:#FFB52E" }); show.checked = !!(p && p.showGoing);
@@ -233,13 +269,14 @@ export function Profile(id, params) {
 const chatId = (a, b) => (a < b ? a + "_" + b : b + "_" + a);
 export function Inbox() {
   let chats = [], loaded = false, sub = null;
-  const box = h("div", { class: "panel", style: "padding-block:6px" }), q = h("input", { class: "search", type: "search", placeholder: "Find someone to message", "aria-label": "Find someone to message" }), res = h("div", { class: "panel", hidden: true });
-  const el = h("div", { style: "display:flex;flex-direction:column;gap:16px;max-width:640px" }, h("div", { class: "hello" }, h("h1", { text: "Inbox" }), h("p", { text: "Messages with people you know." })), q, res, box, h("a", { class: "pillbtn", style: "text-decoration:none;align-self:flex-start", href: "#/groups", text: "Event groups" }));
+  const notes = h("div"), box = h("div", { class: "panel", style: "padding-block:6px" }), q = h("input", { class: "search", type: "search", placeholder: "Find someone to message", "aria-label": "Find someone to message" }), res = h("div", { class: "panel", hidden: true });
+  const el = h("div", { style: "display:flex;flex-direction:column;gap:16px;max-width:640px" }, h("div", { class: "hello" }, h("h1", { text: "Inbox" }), h("p", { text: "Messages with people you know." })), q, res, notes, box, h("a", { class: "pillbtn", style: "text-decoration:none;align-self:flex-start", href: "#/groups", text: "Event groups" }));
   let t = 0; q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(async () => { const v = q.value; if (v.trim().length < 2) { res.hidden = true; return; } let r = []; try { r = await findPeople(v); } catch (e) {} r = r.filter((x) => x.id !== uid()); res.hidden = false; res.replaceChildren(...(r.length ? r.map((x) => personRow(x.id, h("a", { class: "gold", style: "text-decoration:none;min-height:36px;padding:0 14px", href: "#/m/" + x.id, text: "Message" }))) : [X.empty("No one with that username.")])); }, 280); });
   function start() { if (sub || !X.S.user) return; sub = onSnapshot(query(collection(db, "chats"), where("members", "array-contains", uid())), (s) => { chats = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => X.ms(b.lastAt) - X.ms(a.lastAt)); loaded = true; loadUsers(chats.map((c) => c.members.find((m) => m !== uid()))).then(draw); draw(); }, () => { loaded = true; draw(); }); }
   function draw() {
     if (!X.S.authReady) return; if (!X.S.user) { box.replaceChildren(X.needSignIn("Sign in to send and receive messages.")); q.hidden = true; return; } q.hidden = false; start();
     if (!loaded) { box.replaceChildren(h("p", { class: "muted", text: "Loading..." })); return; }
+    markSeen(X.S.orders); X.pip(); const tn = ticketNotes(); notes.replaceChildren(...(tn ? [tn] : []));
     box.replaceChildren(...(chats.length ? chats.map((c) => { const o = c.members.find((m) => m !== uid()), pr = U.get(o) || { name: "Person" }, unread = (c.unread || []).includes(uid());
       return h("div", { class: "row2" }, h("a", { href: "#/m/" + o, style: "text-decoration:none" }, X.avatar(pr)), h("a", { class: "who", href: "#/m/" + o }, h("strong", null, nameLine(pr)), h("small", { style: unread ? "color:var(--fg);font-weight:700" : "", text: (c.lastFrom === uid() ? "You: " : "") + (c.last || "") })), unread ? h("span", { class: "dot", "aria-label": "Unread" }) : null); }) : [X.empty("No messages yet. Search for a username above to start one.")]));
   }
@@ -283,4 +320,41 @@ export function congrats(name) {
   o.append(b, h("h2", { text: "Congratulations" + (name ? ", " + name : "") + "!" }), h("p", { text: "Your Tixora Hub account is now verified. A blue tick shows beside your name and your posts appear first." }),
     h("button", { class: "gold", type: "button", text: "Great", onclick: () => o.remove() }));
   document.body.append(o);
+}
+
+/* ---------- the buyer's ticket picture ---------- */
+const TKPIC = new Map();
+function ticketPicture(o, box) {
+  const key = o.id + ":" + o.code, hold = h("div", { class: "tkhold" }, h("p", { class: "muted", style: "margin:0", text: "Preparing your ticket..." }));
+  box.append(hold);
+  const show = (url) => { hold.replaceChildren(h("img", { class: "tkimg", src: url, alt: "Ticket " + o.code + " for " + o.listingTitle }), h("div", { class: "row", style: "margin-top:8px" }, h("a", { class: "gold", style: "text-decoration:none;min-height:42px", href: url, download: "Ticket-" + o.code + ".png", text: "Save picture" }), h("span", { class: "hint", text: "Show this at the gate. You can also press and hold the picture to save it." }))); };
+  if (TKPIC.has(key)) { show(TKPIC.get(key)); return; }
+  const l = (X.S.listings || []).find((x) => x.id === o.listing) || {}, tk = o.tk || {};
+  const cfg = { title: o.listingTitle, date: l.date || "", location: l.location || "", design: tk.design || undefined, c1: tk.c1 || undefined, c2: tk.c2 || undefined, quote: tk.quote || "", contact: tk.contact || "", email: tk.email || "", bg: l.poster || "" };
+  renderTicket({ name: o.name, code: o.code, cat: o.type === "Ordinary" ? "" : o.type, issuedAt: o.issuedAt || new Date() }, cfg, 0.6)
+    .then((c) => { const url = c.toDataURL("image/png"); TKPIC.set(key, url); show(url); })
+    .catch(() => hold.replaceChildren(h("p", { class: "muted", style: "margin:0", text: "Your ticket number is " + o.code + ". Show this number at the gate." })));
+}
+
+/* ---------- the buyer sends the mobile money payment ID ---------- */
+export function payIdSheet(o) {
+  const inp = h("input", { id: "pidIn", type: "text", maxlength: "60", autocomplete: "off", placeholder: "For example the ID in your payment message" }), err = h("div", { class: "err", role: "alert" });
+  const go = h("button", { class: "gold", type: "button", text: "Send to organiser" });
+  const close = X.sheet(h("h2", { text: "I have paid" }), h("p", { class: "muted", style: "margin:0", text: "Type the transaction ID from your mobile money message for " + o.listingTitle + ". The organiser matches it to the money received." }),
+    h("div", { class: "field" }, h("label", { for: "pidIn", text: "Payment message or transaction ID" }), inp), err, go, h("button", { class: "pillbtn", type: "button", text: "Cancel", onclick: () => close() }));
+  go.addEventListener("click", async () => {
+    const v = inp.value.trim(); err.textContent = ""; if (v.length < 3) { err.textContent = "Enter the transaction ID from the message."; return; }
+    go.disabled = true; go.textContent = "Sending...";
+    try { await updateDoc(doc(db, "orders", o.id), { ref: v.slice(0, 60), paid: true }); toast("Sent to the organiser"); close(); }
+    catch (e) { err.textContent = "Could not send. Check your connection and try again."; go.disabled = false; go.textContent = "Send to organiser"; }
+  });
+}
+
+/* ---------- ticket updates in the inbox ---------- */
+export function ticketNotes() {
+  const L = (X.S.orders || []).filter((o) => o.status !== "new");
+  if (!L.length) return null;
+  return h("section", { class: "panel" }, h("h2", { text: "Ticket updates" }), ...L.slice(0, 6).map((o) => h("div", { class: "row2" },
+    h("div", { class: "who" }, h("strong", { text: o.status === "issued" ? "Your " + (o.type || "") + " ticket is ready" : "Payment not received" }), h("small", { text: o.listingTitle + (o.status === "issued" ? " · " + o.code : "") })),
+    h("a", { class: o.status === "issued" ? "gold" : "pillbtn small", style: "text-decoration:none;min-height:36px;padding:0 14px", href: "#/me?tab=tickets", text: o.status === "issued" ? "View ticket" : "Details" }))));
 }
